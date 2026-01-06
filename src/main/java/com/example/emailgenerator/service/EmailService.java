@@ -1,28 +1,28 @@
 package com.example.emailgenerator.service;
 
-import com.example.emailgenerator.config.GeminiConfig;
+import com.example.emailgenerator.config.AIConfig;
 import com.example.emailgenerator.dto.EmailRequest;
 import com.example.emailgenerator.dto.EmailResponse;
+import com.example.emailgenerator.dto.ModelConfig;
+import com.example.emailgenerator.service.ai.AIProvider;
+import com.example.emailgenerator.service.ai.AIProviderFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.*;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDateTime;
-import java.util.*;
 
 @Service
 public class EmailService {
     
     private static final Logger logger = LoggerFactory.getLogger(EmailService.class);
     
-    private final RestTemplate restTemplate;
-    private final GeminiConfig geminiConfig;
+    private final AIProviderFactory aiProviderFactory;
+    private final AIConfig aiConfig;
     
-    public EmailService(RestTemplate restTemplate, GeminiConfig geminiConfig) {
-        this.restTemplate = restTemplate;
-        this.geminiConfig = geminiConfig;
+    public EmailService(AIProviderFactory aiProviderFactory, AIConfig aiConfig) {
+        this.aiProviderFactory = aiProviderFactory;
+        this.aiConfig = aiConfig;
     }
     
     public EmailResponse generateEmail(EmailRequest request) {
@@ -30,17 +30,39 @@ public class EmailService {
         long startTime = System.currentTimeMillis();
         logger.info("Starting email generation for recipient: {}", request.getRecipientName());
         
+        // Determine which model to use
+        String modelString = request.getModel();
+        if (modelString == null || modelString.trim().isEmpty()) {
+            modelString = aiConfig.getDefaultModel();
+            logger.info("Using default model: {}", modelString);
+        } else {
+            logger.info("Using requested model: {}", modelString);
+        }
+        
+        // Parse model configuration
+        ModelConfig modelConfig;
+        try {
+            modelConfig = ModelConfig.parse(modelString);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Invalid model format: " + e.getMessage());
+        }
+        
+        // Create AI provider
+        AIProvider provider = aiProviderFactory.createProvider(modelConfig);
+        logger.info("Using provider: {} with model: {}", provider.getProviderName(), provider.getModelName());
+        
         // Build the AI prompt
         String prompt = buildPrompt(request);
         
-        // Call Gemini API
-        String emailContent = callGeminiApi(prompt);
+        // Call AI API
+        String emailContent = provider.generateEmail(prompt);
         
         // Calculate response time
         long endTime = System.currentTimeMillis();
         long responseTimeMs = endTime - startTime;
         
-        logger.info("Email generated successfully. Response time: {} ms", responseTimeMs);
+        logger.info("Email generated successfully using {}:{}. Response time: {} ms", 
+            provider.getProviderName(), provider.getModelName(), responseTimeMs);
         
         // Build and return response
         return new EmailResponse(emailContent, responseTimeMs, LocalDateTime.now());
@@ -61,54 +83,4 @@ public class EmailService {
             request.getTone()
         );
     }
-    
-    @SuppressWarnings("unchecked")
-    private String callGeminiApi(String prompt) {
-        String url = geminiConfig.getApiUrl() + "?key=" + geminiConfig.getApiKey();
-        
-        // Build request body
-        Map<String, Object> requestBody = new HashMap<>();
-        Map<String, Object> content = new HashMap<>();
-        Map<String, String> part = new HashMap<>();
-        
-        part.put("text", prompt);
-        content.put("parts", Collections.singletonList(part));
-        requestBody.put("contents", Collections.singletonList(content));
-        
-        // Set headers
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        
-        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(requestBody, headers);
-        
-        try {
-            ResponseEntity<Map> response = restTemplate.exchange(
-                url,
-                HttpMethod.POST,
-                entity,
-                Map.class
-            );
-            
-            // Parse response
-            Map<String, Object> responseBody = response.getBody();
-            if (responseBody != null && responseBody.containsKey("candidates")) {
-                List<Map<String, Object>> candidates = (List<Map<String, Object>>) responseBody.get("candidates");
-                if (!candidates.isEmpty()) {
-                    Map<String, Object> firstCandidate = candidates.get(0);
-                    Map<String, Object> contentResponse = (Map<String, Object>) firstCandidate.get("content");
-                    List<Map<String, Object>> parts = (List<Map<String, Object>>) contentResponse.get("parts");
-                    if (!parts.isEmpty()) {
-                        return (String) parts.get(0).get("text");
-                    }
-                }
-            }
-            
-            return "Unable to generate email content. Please try again.";
-            
-        } catch (Exception e) {
-            logger.error("Error calling Gemini API: {}", e.getMessage());
-            throw new RuntimeException("Failed to generate email: " + e.getMessage());
-        }
-    }
 }
-
